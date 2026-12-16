@@ -1,0 +1,64 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider  = "postgresql"
+  url       = env("DATABASE_URL")
+  directUrl = env("DATABASE_URL_UNPOOLED")
+}
+
+enum Priority {
+  ALTA
+  MEDIA
+  BAIXA
+}
+
+enum ItemStatus {
+  PESQUISANDO
+  COMPRADO
+}
+
+model List {
+  id          String   @id @default(cuid())
+  name        String
+  budgetLimit Decimal? @db.Decimal(12, 2)
+  createdAt   DateTime @default(now())
+  items       Item[]
+}
+
+model Item {
+  id             String     @id @default(cuid())
+  listId         String
+  list           List       @relation(fields: [listId], references: [id], onDelete: Cascade)
+  name           String
+  category       String
+  priority       Priority   @default(MEDIA)
+  status         ItemStatus @default(PESQUISANDO)
+  purchasedPrice Decimal?   @db.Decimal(12, 2)
+  notes          String?
+  createdAt      DateTime   @default(now())
+  offers         Offer[]
+}
+
+model Offer {
+  id               String         @id @default(cuid())
+  itemId           String
+  item             Item           @relation(fields: [itemId], references: [id], onDelete: Cascade)
+  storeName        String
+  url              String
+  cashPrice        Decimal        @db.Decimal(12, 2)
+  installmentPrice Decimal?       @db.Decimal(12, 2)
+  shippingCost     Decimal        @default(0) @db.Decimal(12, 2)
+  couponDiscount   Decimal        @default(0) @db.Decimal(12, 2)
+  updatedAt        DateTime       @updatedAt
+  priceHistory     PriceHistory[]
+}
+
+model PriceHistory {
+  id         String   @id @default(cuid())
+  offerId    String
+  offer      Offer    @relation(fields: [offerId], references: [id], onDelete: Cascade)
+  netPrice   Decimal  @db.Decimal(12, 2)
+  recordedAt DateTime @default(now())
+}
