@@ -1,25 +1,34 @@
 "use client";
 
 import { useMemo, useRef, useState } from "react";
+import { AnimatePresence, motion } from "framer-motion";
 import {
   CheckCircle2,
   Cpu,
   Database,
   Download,
   Edit3,
+  ExternalLink,
   FolderPlus,
   HardDrive,
+  LayoutGrid,
   PackageOpen,
+  PiggyBank,
   Plus,
+  RotateCcw,
   Search,
+  ShoppingBag,
   ShoppingCart,
+  Table2,
   Trash2,
   Upload,
   Wallet,
 } from "lucide-react";
 import {
+  calcNetPrice,
   formatBRL,
   getItemLowestNetPrice,
+  sortOffersByNetPrice,
   type BackupPayload,
   type ItemDTO,
   type ListDTO,
@@ -35,6 +44,11 @@ import {
   OfferModal,
   PurchaseModal,
 } from "./Modals";
+import {
+  AnimatedCurrency,
+  BudgetDonut,
+  PriceSparkline,
+} from "./VisualWidgets";
 
 interface GearTrackerAppProps {
   initialLists: ListDTO[];
@@ -42,12 +56,20 @@ interface GearTrackerAppProps {
 }
 
 type StatusFilter = "TODOS" | "PESQUISANDO" | "COMPRADO";
+type SortMode = "PADRAO" | "MENOR_PRECO" | "MAIOR_PRECO" | "PRIORIDADE";
+type ViewMode = "CARDS" | "TABELA";
 
 interface ToastState {
   id: number;
   message: string;
   tone: "success" | "info" | "error";
 }
+
+const PRIORITY_RANK: Record<Priority, number> = {
+  ALTA: 0,
+  MEDIA: 1,
+  BAIXA: 2,
+};
 
 export function GearTrackerApp({
   initialLists,
@@ -60,8 +82,11 @@ export function GearTrackerApp({
     initialLists[0]?.id ?? ""
   );
 
-  // Filters
+  // Filters & view state
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("TODOS");
+  const [categoryFilter, setCategoryFilter] = useState<string>("TODAS");
+  const [sortMode, setSortMode] = useState<SortMode>("PADRAO");
+  const [viewMode, setViewMode] = useState<ViewMode>("CARDS");
   const [searchQuery, setSearchQuery] = useState("");
 
   // Modals
@@ -89,13 +114,15 @@ export function GearTrackerApp({
   } | null>(null);
 
   const [toast, setToast] = useState<ToastState | null>(null);
+  const toastSeqRef = useRef(0);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   function showToast(
     message: string,
     tone: ToastState["tone"] = "success"
   ) {
-    const id = Date.now();
+    toastSeqRef.current += 1;
+    const id = toastSeqRef.current;
     setToast({ id, message, tone });
     setTimeout(() => {
       setToast((prev) => (prev?.id === id ? null : prev));
@@ -123,6 +150,15 @@ export function GearTrackerApp({
     [lists, activeListId]
   );
 
+  const categories = useMemo(() => {
+    if (!activeList) return [];
+    const set = new Set<string>();
+    for (const item of activeList.items) {
+      if (item.category.trim()) set.add(item.category.trim());
+    }
+    return Array.from(set).sort((a, b) => a.localeCompare(b, "pt-BR"));
+  }, [activeList]);
+
   // Real-time KPIs
   const kpis = useMemo(() => {
     if (!activeList) {
@@ -130,20 +166,47 @@ export function GearTrackerApp({
         totalEstimado: 0,
         jaInvestido: 0,
         faltaInvestir: 0,
+        potentialSavings: 0,
         purchasedCount: 0,
         researchingCount: 0,
+        highPriorityPendingCount: 0,
         budgetPercent: 0,
+        investedPercentOfBudget: 0,
+        remainingPercentOfBudget: 0,
         isOverBudget: false,
       };
     }
 
     let totalEstimado = 0;
     let jaInvestido = 0;
+    let potentialSavings = 0;
     let purchasedCount = 0;
     let researchingCount = 0;
+    let highPriorityPendingCount = 0;
 
     for (const item of activeList.items) {
-      const lowestNet = getItemLowestNetPrice(item);
+      const sorted = sortOffersByNetPrice(item.offers);
+      const lowestNet =
+        sorted.length > 0
+          ? calcNetPrice(
+              sorted[0].cashPrice,
+              sorted[0].shippingCost,
+              sorted[0].couponDiscount
+            )
+          : null;
+
+      if (sorted.length > 1 && lowestNet !== null) {
+        const last = sorted[sorted.length - 1];
+        const highestNet = calcNetPrice(
+          last.cashPrice,
+          last.shippingCost,
+          last.couponDiscount
+        );
+        if (highestNet > lowestNet) {
+          potentialSavings += highestNet - lowestNet;
+        }
+      }
+
       const itemEstimate =
         lowestNet !== null
           ? lowestNet
@@ -158,6 +221,7 @@ export function GearTrackerApp({
         jaInvestido += item.purchasedPrice ?? lowestNet ?? 0;
       } else {
         researchingCount += 1;
+        if (item.priority === "ALTA") highPriorityPendingCount += 1;
       }
     }
 
@@ -165,6 +229,17 @@ export function GearTrackerApp({
     const budgetLimit = activeList.budgetLimit;
     const budgetPercent =
       budgetLimit && budgetLimit > 0 ? (totalEstimado / budgetLimit) * 100 : 0;
+    const investedPercentOfBudget =
+      budgetLimit && budgetLimit > 0
+        ? Math.min(100, (jaInvestido / budgetLimit) * 100)
+        : 0;
+    const remainingPercentOfBudget =
+      budgetLimit && budgetLimit > 0
+        ? Math.min(
+            Math.max(0, 100 - investedPercentOfBudget),
+            (faltaInvestir / budgetLimit) * 100
+          )
+        : 0;
     const isOverBudget =
       budgetLimit !== null && budgetLimit > 0 && totalEstimado > budgetLimit;
 
@@ -172,20 +247,27 @@ export function GearTrackerApp({
       totalEstimado,
       jaInvestido,
       faltaInvestir,
+      potentialSavings,
       purchasedCount,
       researchingCount,
+      highPriorityPendingCount,
       budgetPercent,
+      investedPercentOfBudget,
+      remainingPercentOfBudget,
       isOverBudget,
     };
   }, [activeList]);
 
-  // Filtered items
+  // Filtered & sorted items
   const filteredItems = useMemo(() => {
     if (!activeList) return [];
     const query = searchQuery.trim().toLowerCase();
 
-    return activeList.items.filter((item) => {
+    const filtered = activeList.items.filter((item) => {
       if (statusFilter !== "TODOS" && item.status !== statusFilter) {
+        return false;
+      }
+      if (categoryFilter !== "TODAS" && item.category !== categoryFilter) {
         return false;
       }
       if (!query) return true;
@@ -201,7 +283,18 @@ export function GearTrackerApp({
 
       return matchesItem || matchesOffer;
     });
-  }, [activeList, statusFilter, searchQuery]);
+
+    if (sortMode === "PADRAO") return filtered;
+
+    return [...filtered].sort((a, b) => {
+      if (sortMode === "PRIORIDADE") {
+        return PRIORITY_RANK[a.priority] - PRIORITY_RANK[b.priority];
+      }
+      const priceA = getItemLowestNetPrice(a) ?? a.purchasedPrice ?? Infinity;
+      const priceB = getItemLowestNetPrice(b) ?? b.purchasedPrice ?? Infinity;
+      return sortMode === "MENOR_PRECO" ? priceA - priceB : priceB - priceA;
+    });
+  }, [activeList, statusFilter, categoryFilter, sortMode, searchQuery]);
 
   /* ------------------------------ CRUD Handlers ----------------------------- */
 
@@ -479,12 +572,12 @@ export function GearTrackerApp({
   }
 
   return (
-    <div className="min-h-screen bg-[#09090b] text-zinc-100">
+    <div className="min-h-screen text-zinc-100">
       {/* Top Navbar */}
-      <header className="sticky top-0 z-30 border-b border-[#27272a] bg-[#09090b]/90 backdrop-blur-md">
+      <header className="sticky top-0 z-30 border-b border-[#27272a]/90 bg-[#09090b]/85 backdrop-blur-xl">
         <div className="mx-auto max-w-7xl px-4 sm:px-6 py-3.5 flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3">
-            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-[#3b82f6]/15 border border-[#3b82f6]/40 text-[#3b82f6]">
+            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-gradient-to-br from-[#3b82f6]/25 to-emerald-500/15 border border-[#3b82f6]/40 text-[#3b82f6] shadow-sm shadow-blue-500/15">
               <Cpu className="h-5 w-5" />
             </div>
             <div>
@@ -547,7 +640,7 @@ export function GearTrackerApp({
           </div>
         </div>
 
-        {/* Lists Tabs Bar */}
+        {/* Lists Tabs Bar with Sliding Active Indicator */}
         <div className="mx-auto max-w-7xl px-4 sm:px-6 pb-3 flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-1.5 overflow-x-auto pb-1 sm:pb-0 max-w-full">
             {lists.map((list) => {
@@ -559,19 +652,31 @@ export function GearTrackerApp({
                   onClick={() => {
                     setActiveListId(list.id);
                     setStatusFilter("TODOS");
+                    setCategoryFilter("TODAS");
                     setSearchQuery("");
                   }}
-                  className={`inline-flex items-center gap-2 whitespace-nowrap rounded-xl px-3.5 py-2 text-xs sm:text-sm font-medium border transition-colors ${
+                  className={`relative inline-flex items-center gap-2 whitespace-nowrap rounded-xl px-3.5 py-2 text-xs sm:text-sm font-medium border transition-colors ${
                     isActive
-                      ? "border-[#3b82f6] bg-[#3b82f6]/15 text-white"
-                      : "border-[#27272a] bg-[#18181b] text-zinc-400 hover:text-zinc-200 hover:border-zinc-700"
+                      ? "border-[#3b82f6]/60 text-white"
+                      : "border-[#27272a] bg-[#18181b]/70 text-zinc-400 hover:text-zinc-200 hover:border-zinc-700"
                   }`}
                 >
-                  <span>{list.name}</span>
+                  {isActive && (
+                    <motion.span
+                      layoutId="active-list-pill"
+                      transition={{
+                        type: "spring",
+                        stiffness: 420,
+                        damping: 32,
+                      }}
+                      className="absolute inset-0 rounded-xl bg-[#3b82f6]/20 -z-0"
+                    />
+                  )}
+                  <span className="relative z-10">{list.name}</span>
                   <span
-                    className={`rounded-md px-1.5 py-0.5 text-[11px] tabular-nums ${
+                    className={`relative z-10 rounded-md px-1.5 py-0.5 text-[11px] tabular-nums ${
                       isActive
-                        ? "bg-[#3b82f6]/25 text-blue-200"
+                        ? "bg-[#3b82f6]/30 text-blue-100"
                         : "bg-zinc-800 text-zinc-400"
                     }`}
                   >
@@ -590,36 +695,6 @@ export function GearTrackerApp({
               Nova Lista
             </button>
           </div>
-
-          {activeList && (
-            <div className="flex items-center gap-1.5">
-              <button
-                type="button"
-                onClick={() =>
-                  setListModalState({ open: true, editing: activeList })
-                }
-                className="inline-flex items-center gap-1 rounded-lg border border-[#27272a] bg-[#18181b] px-2.5 py-1.5 text-xs text-zinc-300 hover:border-zinc-600 transition-colors"
-              >
-                <Edit3 className="h-3 w-3" />
-                Editar Meta
-              </button>
-              <button
-                type="button"
-                onClick={() =>
-                  setDeleteTarget({
-                    type: "list",
-                    id: activeList.id,
-                    title: "Excluir Lista",
-                    description: `Tem certeza que deseja excluir "${activeList.name}" e todos os seus itens e histórico?`,
-                  })
-                }
-                className="inline-flex items-center gap-1 rounded-lg border border-[#27272a] bg-[#18181b] px-2.5 py-1.5 text-xs text-zinc-400 hover:text-red-400 hover:border-red-500/40 transition-colors"
-              >
-                <Trash2 className="h-3 w-3" />
-                Excluir
-              </button>
-            </div>
-          )}
         </div>
       </header>
 
@@ -647,217 +722,471 @@ export function GearTrackerApp({
           </div>
         ) : (
           <>
-            {/* KPI Summary Dashboard */}
+            {/* Editorial Project Header (Inspired by Image 2) */}
+            <motion.section
+              key={`header-${activeList.id}`}
+              initial={{ opacity: 0, y: 8 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ duration: 0.25 }}
+              className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 pb-4 border-b border-[#27272a]/80"
+            >
+              <div className="flex items-stretch gap-3.5">
+                <div className="w-1 rounded-full bg-gradient-to-b from-[#3b82f6] via-blue-400 to-[#10b981]" />
+                <div>
+                  <p className="text-[11px] font-semibold uppercase tracking-widest text-[#3b82f6]">
+                    Projeto Ativo • Comparador de Preços
+                  </p>
+                  <h2 className="text-2xl sm:text-3xl font-bold tracking-tight text-zinc-100 mt-0.5">
+                    {activeList.name}
+                  </h2>
+                  <p className="text-xs sm:text-sm text-zinc-400 mt-0.5">
+                    {activeList.items.length}{" "}
+                    {activeList.items.length === 1
+                      ? "peça monitorada"
+                      : "peças monitoradas"}{" "}
+                    • {kpis.purchasedCount}{" "}
+                    {kpis.purchasedCount === 1 ? "comprada" : "compradas"}
+                    {kpis.potentialSavings > 0 && (
+                      <span className="text-emerald-400 font-medium">
+                        {" "}
+                        • economia potencial de{" "}
+                        <span className="tabular-nums">
+                          {formatBRL(kpis.potentialSavings)}
+                        </span>
+                      </span>
+                    )}
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() =>
+                    setListModalState({ open: true, editing: activeList })
+                  }
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-[#27272a] bg-[#18181b] px-3 py-2 text-xs font-medium text-zinc-300 hover:border-zinc-600 hover:text-zinc-100 transition-colors"
+                >
+                  <Edit3 className="h-3.5 w-3.5" />
+                  Editar Meta
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setDeleteTarget({
+                      type: "list",
+                      id: activeList.id,
+                      title: "Excluir Lista",
+                      description: `Tem certeza que deseja excluir "${activeList.name}" e todos os seus itens e histórico?`,
+                    })
+                  }
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-[#27272a] bg-[#18181b] px-3 py-2 text-xs font-medium text-zinc-400 hover:text-red-400 hover:border-red-500/40 transition-colors"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                  Excluir Lista
+                </button>
+              </div>
+            </motion.section>
+
+            {/* KPI Summary Dashboard with Top Accent Strips & Animated Numbers */}
             <section
               aria-label="Resumo da lista"
               className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4"
             >
               {/* Total Estimado */}
-              <div className="rounded-2xl border border-[#27272a] bg-[#18181b] p-4 sm:p-5">
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-medium text-zinc-400">
-                    Total Estimado (Menor Preço)
-                  </span>
-                  <span className="rounded-lg bg-[#3b82f6]/15 p-1.5 text-[#3b82f6]">
-                    <ShoppingCart className="h-4 w-4" />
-                  </span>
+              <motion.div
+                initial={{ opacity: 0, y: 10 }}
+                animate={{ opacity: 1, y: 0 }}
+                transition={{ duration: 0.25, delay: 0.02 }}
+                className="relative overflow-hidden rounded-2xl border border-[#27272a] bg-[#18181b] shadow-lg shadow-black/20 hover:border-blue-500/40 transition-colors"
+              >
+                <div className="h-[3px] w-full bg-gradient-to-r from-[#3b82f6] to-indigo-400" />
+                <div className="p-4 sm:p-5">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-medium text-zinc-400">
+                      Total Estimado (Menor Preço)
+                    </span>
+                    <span className="rounded-xl bg-[#3b82f6]/15 border border-[#3b82f6]/25 p-2 text-[#3b82f6]">
+                      <ShoppingCart className="h-4 w-4" />
+                    </span>
+                  </div>
+                  <p className="mt-2.5 text-2xl font-bold text-zinc-100">
+                    <AnimatedCurrency value={kpis.totalEstimado} />
+                  </p>
+                  <div className="mt-2 flex items-center gap-1.5 text-xs text-zinc-500">
+                    {kpis.potentialSavings > 0 ? (
+                      <span className="inline-flex items-center gap-1 text-emerald-400 font-medium tabular-nums">
+                        <PiggyBank className="h-3.5 w-3.5" />
+                        Economia de {formatBRL(kpis.potentialSavings)}
+                      </span>
+                    ) : (
+                      <span>
+                        {activeList.items.length}{" "}
+                        {activeList.items.length === 1 ? "item" : "itens"} na
+                        lista
+                      </span>
+                    )}
+                  </div>
                 </div>
-                <p className="mt-2.5 text-2xl font-bold tabular-nums text-zinc-100">
-                  {formatBRL(kpis.totalEstimado)}
-                </p>
-                <p className="mt-1 text-xs text-zinc-500">
-                  {activeList.items.length}{" "}
-                  {activeList.items.length === 1 ? "item" : "itens"} na lista
-                </p>
-              </div>
+              </motion.div>
 
               {/* Já Investido */}
-              <div className="rounded-2xl border border-[#27272a] bg-[#18181b] p-4 sm:p-5">
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-medium text-zinc-400">
-                    Já Investido
-                  </span>
-                  <span className="rounded-lg bg-emerald-500/15 p-1.5 text-[#10b981]">
-                    <CheckCircle2 className="h-4 w-4" />
-                  </span>
+              <motion.div
+                initial={{ opacity: 0, y: 10 }}
+                animate={{ opacity: 1, y: 0 }}
+                transition={{ duration: 0.25, delay: 0.06 }}
+                className="relative overflow-hidden rounded-2xl border border-[#27272a] bg-[#18181b] shadow-lg shadow-black/20 hover:border-emerald-500/40 transition-colors"
+              >
+                <div className="h-[3px] w-full bg-gradient-to-r from-[#10b981] to-teal-400" />
+                <div className="p-4 sm:p-5">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-medium text-zinc-400">
+                      Já Investido
+                    </span>
+                    <span className="rounded-xl bg-emerald-500/15 border border-emerald-500/25 p-2 text-[#10b981]">
+                      <CheckCircle2 className="h-4 w-4" />
+                    </span>
+                  </div>
+                  <p className="mt-2.5 text-2xl font-bold text-[#10b981]">
+                    <AnimatedCurrency value={kpis.jaInvestido} />
+                  </p>
+                  <div className="mt-2 flex items-center justify-between gap-2 text-xs text-zinc-400">
+                    <span>
+                      {kpis.purchasedCount} de {activeList.items.length}{" "}
+                      {activeList.items.length === 1 ? "peça" : "peças"}
+                    </span>
+                    <span className="tabular-nums text-emerald-400 font-medium">
+                      {activeList.items.length > 0
+                        ? `${Math.round(
+                            (kpis.purchasedCount / activeList.items.length) *
+                              100
+                          )}% concluído`
+                        : "0%"}
+                    </span>
+                  </div>
                 </div>
-                <p className="mt-2.5 text-2xl font-bold tabular-nums text-[#10b981]">
-                  {formatBRL(kpis.jaInvestido)}
-                </p>
-                <p className="mt-1 text-xs text-zinc-500">
-                  {kpis.purchasedCount}{" "}
-                  {kpis.purchasedCount === 1
-                    ? "item comprado"
-                    : "itens comprados"}
-                </p>
-              </div>
+              </motion.div>
 
               {/* Falta Investir */}
-              <div className="rounded-2xl border border-[#27272a] bg-[#18181b] p-4 sm:p-5">
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-medium text-zinc-400">
-                    Falta Investir
-                  </span>
-                  <span className="rounded-lg bg-zinc-800 p-1.5 text-zinc-300">
-                    <Wallet className="h-4 w-4" />
-                  </span>
+              <motion.div
+                initial={{ opacity: 0, y: 10 }}
+                animate={{ opacity: 1, y: 0 }}
+                transition={{ duration: 0.25, delay: 0.1 }}
+                className="relative overflow-hidden rounded-2xl border border-[#27272a] bg-[#18181b] shadow-lg shadow-black/20 hover:border-amber-500/40 transition-colors"
+              >
+                <div className="h-[3px] w-full bg-gradient-to-r from-amber-400 to-orange-500" />
+                <div className="p-4 sm:p-5">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-medium text-zinc-400">
+                      Falta Investir
+                    </span>
+                    <span className="rounded-xl bg-amber-500/15 border border-amber-500/25 p-2 text-amber-400">
+                      <Wallet className="h-4 w-4" />
+                    </span>
+                  </div>
+                  <p className="mt-2.5 text-2xl font-bold text-zinc-100">
+                    <AnimatedCurrency value={kpis.faltaInvestir} />
+                  </p>
+                  <p className="mt-2 text-xs text-zinc-400">
+                    {kpis.researchingCount}{" "}
+                    {kpis.researchingCount === 1
+                      ? "item em pesquisa"
+                      : "itens em pesquisa"}
+                    {kpis.highPriorityPendingCount > 0 && (
+                      <span className="text-rose-400 font-medium">
+                        {" "}
+                        ({kpis.highPriorityPendingCount} alta)
+                      </span>
+                    )}
+                  </p>
                 </div>
-                <p className="mt-2.5 text-2xl font-bold tabular-nums text-zinc-100">
-                  {formatBRL(kpis.faltaInvestir)}
-                </p>
-                <p className="mt-1 text-xs text-zinc-500">
-                  {kpis.researchingCount}{" "}
-                  {kpis.researchingCount === 1
-                    ? "item em pesquisa"
-                    : "itens em pesquisa"}
-                </p>
-              </div>
+              </motion.div>
 
-              {/* Barra de Orçamento */}
-              <div
-                className={`rounded-2xl border p-4 sm:p-5 bg-[#18181b] ${
+              {/* Orçamento da Lista com Donut + Barra Segmentada */}
+              <motion.div
+                initial={{ opacity: 0, y: 10 }}
+                animate={{ opacity: 1, y: 0 }}
+                transition={{ duration: 0.25, delay: 0.14 }}
+                className={`relative overflow-hidden rounded-2xl border bg-[#18181b] shadow-lg shadow-black/20 transition-colors ${
                   kpis.isOverBudget
                     ? "border-red-500/50"
-                    : "border-[#27272a]"
+                    : "border-[#27272a] hover:border-zinc-600"
                 }`}
               >
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-medium text-zinc-400">
-                    Orçamento da Lista
-                  </span>
-                  {activeList.budgetLimit !== null && (
-                    <span
-                      className={`text-xs font-bold tabular-nums ${
-                        kpis.isOverBudget ? "text-red-400" : "text-[#3b82f6]"
-                      }`}
-                    >
-                      {kpis.budgetPercent.toFixed(1).replace(".", ",")}%
-                    </span>
-                  )}
-                </div>
+                <div
+                  className={`h-[3px] w-full ${
+                    kpis.isOverBudget
+                      ? "bg-gradient-to-r from-red-500 to-rose-400"
+                      : "bg-gradient-to-r from-[#10b981] via-[#3b82f6] to-indigo-400"
+                  }`}
+                />
+                <div className="p-4 sm:p-5">
+                  {activeList.budgetLimit !== null &&
+                  activeList.budgetLimit > 0 ? (
+                    <>
+                      <div className="flex items-center justify-between gap-3">
+                        <div className="min-w-0">
+                          <span className="text-xs font-medium text-zinc-400">
+                            Orçamento da Lista
+                          </span>
+                          <div className="mt-1 flex items-baseline gap-2">
+                            <p className="text-xl font-bold tabular-nums text-zinc-100">
+                              {formatBRL(activeList.budgetLimit)}
+                            </p>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setListModalState({
+                                  open: true,
+                                  editing: activeList,
+                                })
+                              }
+                              className="text-[11px] text-[#3b82f6] hover:underline"
+                            >
+                              Alterar
+                            </button>
+                          </div>
+                        </div>
 
-                {activeList.budgetLimit !== null &&
-                activeList.budgetLimit > 0 ? (
-                  <>
-                    <div className="mt-2.5 flex items-baseline justify-between gap-2">
-                      <p className="text-xl font-bold tabular-nums text-zinc-100">
-                        {formatBRL(activeList.budgetLimit)}
+                        <BudgetDonut
+                          invested={kpis.jaInvestido}
+                          estimated={kpis.totalEstimado}
+                          limit={activeList.budgetLimit}
+                        />
+                      </div>
+
+                      {/* Segmented dual progress bar */}
+                      <div className="mt-3 h-2 w-full overflow-hidden rounded-full bg-[#09090b] border border-[#27272a] flex">
+                        {kpis.isOverBudget ? (
+                          <motion.div
+                            initial={{ width: 0 }}
+                            animate={{ width: "100%" }}
+                            transition={{ duration: 0.5, ease: "easeOut" }}
+                            className="h-full bg-red-500"
+                          />
+                        ) : (
+                          <>
+                            <motion.div
+                              initial={{ width: 0 }}
+                              animate={{
+                                width: `${kpis.investedPercentOfBudget}%`,
+                              }}
+                              transition={{ duration: 0.5, ease: "easeOut" }}
+                              className="h-full bg-[#10b981]"
+                              title="Já Investido"
+                            />
+                            <motion.div
+                              initial={{ width: 0 }}
+                              animate={{
+                                width: `${kpis.remainingPercentOfBudget}%`,
+                              }}
+                              transition={{
+                                duration: 0.55,
+                                ease: "easeOut",
+                                delay: 0.05,
+                              }}
+                              className="h-full bg-[#3b82f6]"
+                              title="Falta Investir"
+                            />
+                          </>
+                        )}
+                      </div>
+
+                      <p
+                        className={`mt-1.5 text-[11px] tabular-nums ${
+                          kpis.isOverBudget ? "text-red-400 font-medium" : "text-zinc-500"
+                        }`}
+                      >
+                        {kpis.isOverBudget
+                          ? `Excedido em ${formatBRL(
+                              kpis.totalEstimado - activeList.budgetLimit
+                            )}`
+                          : `Disponível: ${formatBRL(
+                              activeList.budgetLimit - kpis.totalEstimado
+                            )}`}
                       </p>
+                    </>
+                  ) : (
+                    <div className="space-y-2.5">
+                      <span className="text-xs font-medium text-zinc-400">
+                        Orçamento da Lista
+                      </span>
+                      <p className="text-sm text-zinc-400">Sem meta definida</p>
                       <button
                         type="button"
                         onClick={() =>
                           setListModalState({ open: true, editing: activeList })
                         }
-                        className="text-[11px] text-[#3b82f6] hover:underline"
+                        className="text-xs font-medium text-[#3b82f6] hover:underline"
                       >
-                        Alterar
+                        + Definir limite de orçamento
                       </button>
                     </div>
+                  )}
+                </div>
+              </motion.div>
+            </section>
 
-                    <div className="mt-2.5 h-2.5 w-full overflow-hidden rounded-full bg-[#09090b] border border-[#27272a]">
-                      <div
-                        className={`h-full rounded-full transition-all duration-300 ${
-                          kpis.isOverBudget ? "bg-red-500" : "bg-[#3b82f6]"
-                        }`}
-                        style={{
-                          width: `${Math.min(100, kpis.budgetPercent)}%`,
-                        }}
+            {/* Unified Filter & Control Capsule (Inspired by Image 1) */}
+            <section className="rounded-2xl border border-[#27272a] bg-[#18181b]/95 p-4 shadow-lg shadow-black/20">
+              <div className="grid grid-cols-1 md:grid-cols-12 gap-3.5 items-end">
+                {/* Status Segmented Control */}
+                <div className="md:col-span-4">
+                  <span className="block text-[10px] font-semibold uppercase tracking-wider text-zinc-400 mb-1.5">
+                    Status
+                  </span>
+                  <div className="inline-flex w-full rounded-xl border border-[#27272a] bg-[#09090b] p-1">
+                    {(
+                      [
+                        { key: "TODOS", label: "Todos" },
+                        { key: "PESQUISANDO", label: "Pesquisando" },
+                        { key: "COMPRADO", label: "Comprado" },
+                      ] as const
+                    ).map((tab) => {
+                      const count =
+                        tab.key === "TODOS"
+                          ? activeList.items.length
+                          : activeList.items.filter((i) => i.status === tab.key)
+                              .length;
+                      const active = statusFilter === tab.key;
+                      return (
+                        <button
+                          key={tab.key}
+                          type="button"
+                          onClick={() => setStatusFilter(tab.key)}
+                          className={`relative flex-1 inline-flex items-center justify-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors ${
+                            active
+                              ? "text-white"
+                              : "text-zinc-400 hover:text-zinc-200"
+                          }`}
+                        >
+                          {active && (
+                            <motion.span
+                              layoutId="status-filter-pill"
+                              transition={{
+                                type: "spring",
+                                stiffness: 450,
+                                damping: 34,
+                              }}
+                              className="absolute inset-0 rounded-lg bg-[#3b82f6] shadow-sm shadow-blue-500/25"
+                            />
+                          )}
+                          <span className="relative z-10">{tab.label}</span>
+                          <span
+                            className={`relative z-10 rounded px-1 py-0.2 text-[10px] tabular-nums ${
+                              active
+                                ? "bg-white/20 text-white"
+                                : "bg-zinc-800 text-zinc-400"
+                            }`}
+                          >
+                            {count}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Category Select */}
+                <div className="md:col-span-2">
+                  <label className="block text-[10px] font-semibold uppercase tracking-wider text-zinc-400 mb-1.5">
+                    Categoria
+                  </label>
+                  <select
+                    value={categoryFilter}
+                    onChange={(e) => setCategoryFilter(e.target.value)}
+                    className="w-full rounded-xl border border-[#27272a] bg-[#09090b] px-3 py-2 text-xs text-zinc-100 focus:border-[#3b82f6] focus:outline-none"
+                  >
+                    <option value="TODAS">Todas ({activeList.items.length})</option>
+                    {categories.map((cat) => (
+                      <option key={cat} value={cat}>
+                        {cat}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                {/* Sort Select */}
+                <div className="md:col-span-2">
+                  <label className="block text-[10px] font-semibold uppercase tracking-wider text-zinc-400 mb-1.5">
+                    Ordenar
+                  </label>
+                  <select
+                    value={sortMode}
+                    onChange={(e) => setSortMode(e.target.value as SortMode)}
+                    className="w-full rounded-xl border border-[#27272a] bg-[#09090b] px-3 py-2 text-xs text-zinc-100 focus:border-[#3b82f6] focus:outline-none"
+                  >
+                    <option value="PADRAO">Ordem Padrão</option>
+                    <option value="MENOR_PRECO">Menor Preço</option>
+                    <option value="MAIOR_PRECO">Maior Preço</option>
+                    <option value="PRIORIDADE">Prioridade</option>
+                  </select>
+                </div>
+
+                {/* Search + View Toggle + New Item */}
+                <div className="md:col-span-4 flex flex-col sm:flex-row items-stretch sm:items-end gap-2">
+                  <div className="flex-1">
+                    <label className="block text-[10px] font-semibold uppercase tracking-wider text-zinc-400 mb-1.5">
+                      Buscar
+                    </label>
+                    <div className="relative">
+                      <Search className="absolute left-3 top-2.5 h-3.5 w-3.5 text-zinc-500" />
+                      <input
+                        type="text"
+                        value={searchQuery}
+                        onChange={(e) => setSearchQuery(e.target.value)}
+                        placeholder="Peça ou loja..."
+                        className="w-full rounded-xl border border-[#27272a] bg-[#09090b] pl-8.5 pr-3 py-2 text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-[#3b82f6] focus:outline-none"
                       />
                     </div>
+                  </div>
 
-                    <p
-                      className={`mt-1.5 text-[11px] tabular-nums ${
-                        kpis.isOverBudget ? "text-red-400" : "text-zinc-500"
-                      }`}
-                    >
-                      {kpis.isOverBudget
-                        ? `Excedido em ${formatBRL(
-                            kpis.totalEstimado - activeList.budgetLimit
-                          )}`
-                        : `Disponível: ${formatBRL(
-                            activeList.budgetLimit - kpis.totalEstimado
-                          )}`}
-                    </p>
-                  </>
-                ) : (
-                  <div className="mt-3 space-y-2">
-                    <p className="text-sm text-zinc-400">Sem meta definida</p>
+                  {/* View Switcher */}
+                  <div className="inline-flex rounded-xl border border-[#27272a] bg-[#09090b] p-1 shrink-0">
                     <button
                       type="button"
-                      onClick={() =>
-                        setListModalState({ open: true, editing: activeList })
-                      }
-                      className="text-xs font-medium text-[#3b82f6] hover:underline"
+                      onClick={() => setViewMode("CARDS")}
+                      className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors ${
+                        viewMode === "CARDS"
+                          ? "bg-zinc-800 text-zinc-100"
+                          : "text-zinc-400 hover:text-zinc-200"
+                      }`}
+                      title="Visualização em Cards"
                     >
-                      + Definir limite de orçamento
+                      <LayoutGrid className="h-3.5 w-3.5" />
+                      <span className="hidden sm:inline">Cards</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setViewMode("TABELA")}
+                      className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors ${
+                        viewMode === "TABELA"
+                          ? "bg-zinc-800 text-zinc-100"
+                          : "text-zinc-400 hover:text-zinc-200"
+                      }`}
+                      title="Visualização em Tabela Executiva"
+                    >
+                      <Table2 className="h-3.5 w-3.5" />
+                      <span className="hidden sm:inline">Tabela</span>
                     </button>
                   </div>
-                )}
-              </div>
-            </section>
 
-            {/* Filter & Search Toolbar */}
-            <section className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
-              <div className="flex flex-wrap items-center gap-2">
-                {(
-                  [
-                    { key: "TODOS", label: "Todos" },
-                    { key: "PESQUISANDO", label: "Pesquisando" },
-                    { key: "COMPRADO", label: "Comprado" },
-                  ] as const
-                ).map((tab) => {
-                  const count =
-                    tab.key === "TODOS"
-                      ? activeList.items.length
-                      : activeList.items.filter((i) => i.status === tab.key)
-                          .length;
-                  const active = statusFilter === tab.key;
-                  return (
-                    <button
-                      key={tab.key}
-                      type="button"
-                      onClick={() => setStatusFilter(tab.key)}
-                      className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-medium transition-colors ${
-                        active
-                          ? "border-[#3b82f6] bg-[#3b82f6]/15 text-blue-300"
-                          : "border-[#27272a] bg-[#18181b] text-zinc-400 hover:text-zinc-200"
-                      }`}
-                    >
-                      <span>{tab.label}</span>
-                      <span className="rounded bg-zinc-800/80 px-1.5 py-0.5 text-[10px] tabular-nums text-zinc-300">
-                        {count}
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
-
-              <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 flex-1 md:max-w-lg md:justify-end">
-                <div className="relative flex-1">
-                  <Search className="absolute left-3.5 top-2.5 h-4 w-4 text-zinc-500" />
-                  <input
-                    type="text"
-                    value={searchQuery}
-                    onChange={(e) => setSearchQuery(e.target.value)}
-                    placeholder="Buscar por peça, categoria ou loja..."
-                    className="w-full rounded-xl border border-[#27272a] bg-[#18181b] pl-10 pr-3.5 py-2 text-sm text-zinc-100 placeholder:text-zinc-500 focus:border-[#3b82f6] focus:outline-none"
-                  />
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setItemModalState({ open: true, editing: null })
+                    }
+                    className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-[#3b82f6] px-3.5 py-2 text-xs font-semibold text-white hover:bg-blue-500 shadow-sm shadow-blue-500/25 transition-all active:scale-[0.98] shrink-0"
+                  >
+                    <Plus className="h-4 w-4" />
+                    Novo Item
+                  </button>
                 </div>
-                <button
-                  type="button"
-                  onClick={() =>
-                    setItemModalState({ open: true, editing: null })
-                  }
-                  className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-[#3b82f6] px-4 py-2 text-sm font-medium text-white hover:bg-blue-500 transition-colors shrink-0"
-                >
-                  <Plus className="h-4 w-4" />
-                  Novo Item
-                </button>
               </div>
             </section>
 
-            {/* Items List */}
-            <section className="space-y-4">
+            {/* Items Section (Cards View OR Executive Table View) */}
+            <section>
               {filteredItems.length === 0 ? (
                 <div className="rounded-2xl border border-dashed border-[#27272a] bg-[#18181b]/60 p-10 text-center space-y-3">
                   <p className="text-sm font-medium text-zinc-300">
@@ -881,6 +1210,8 @@ export function GearTrackerApp({
                       type="button"
                       onClick={() => {
                         setStatusFilter("TODOS");
+                        setCategoryFilter("TODAS");
+                        setSortMode("PADRAO");
                         setSearchQuery("");
                       }}
                       className="text-xs font-medium text-[#3b82f6] hover:underline"
@@ -889,116 +1220,359 @@ export function GearTrackerApp({
                     </button>
                   )}
                 </div>
+              ) : viewMode === "CARDS" ? (
+                <div className="space-y-4">
+                  <AnimatePresence mode="popLayout">
+                    {filteredItems.map((item, idx) => (
+                      <ItemCard
+                        key={item.id}
+                        item={item}
+                        index={idx}
+                        onEditItem={(it) =>
+                          setItemModalState({ open: true, editing: it })
+                        }
+                        onDeleteItem={(it) =>
+                          setDeleteTarget({
+                            type: "item",
+                            id: it.id,
+                            title: "Excluir Item",
+                            description: `Deseja remover "${it.name}" e todas as suas ofertas?`,
+                          })
+                        }
+                        onAddOffer={(it) =>
+                          setOfferModalState({
+                            open: true,
+                            item: it,
+                            editing: null,
+                          })
+                        }
+                        onEditOffer={(it, offer) =>
+                          setOfferModalState({
+                            open: true,
+                            item: it,
+                            editing: offer,
+                          })
+                        }
+                        onDeleteOffer={(it, offer) =>
+                          setDeleteTarget({
+                            type: "offer",
+                            id: offer.id,
+                            title: "Excluir Oferta",
+                            description: `Deseja remover a oferta de "${offer.storeName}" do item "${it.name}"?`,
+                          })
+                        }
+                        onOpenPurchaseModal={(it) => setPurchaseModalItem(it)}
+                        onReopenItem={handleReopenItem}
+                        onOpenAllLinks={handleOpenAllLinks}
+                      />
+                    ))}
+                  </AnimatePresence>
+                </div>
               ) : (
-                filteredItems.map((item) => (
-                  <ItemCard
-                    key={item.id}
-                    item={item}
-                    onEditItem={(it) =>
-                      setItemModalState({ open: true, editing: it })
-                    }
-                    onDeleteItem={(it) =>
-                      setDeleteTarget({
-                        type: "item",
-                        id: it.id,
-                        title: "Excluir Item",
-                        description: `Deseja remover "${it.name}" e todas as suas ofertas?`,
-                      })
-                    }
-                    onAddOffer={(it) =>
-                      setOfferModalState({
-                        open: true,
-                        item: it,
-                        editing: null,
-                      })
-                    }
-                    onEditOffer={(it, offer) =>
-                      setOfferModalState({
-                        open: true,
-                        item: it,
-                        editing: offer,
-                      })
-                    }
-                    onDeleteOffer={(it, offer) =>
-                      setDeleteTarget({
-                        type: "offer",
-                        id: offer.id,
-                        title: "Excluir Oferta",
-                        description: `Deseja remover a oferta de "${offer.storeName}" do item "${it.name}"?`,
-                      })
-                    }
-                    onOpenPurchaseModal={(it) => setPurchaseModalItem(it)}
-                    onReopenItem={handleReopenItem}
-                    onOpenAllLinks={handleOpenAllLinks}
-                  />
-                ))
+                /* Executive Table View (Inspired by Image 1) */
+                <motion.div
+                  initial={{ opacity: 0, y: 8 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  transition={{ duration: 0.25 }}
+                  className="overflow-hidden rounded-2xl border border-[#27272a] bg-[#18181b] shadow-lg shadow-black/20"
+                >
+                  {/* Table Top Bar with Summary KPI */}
+                  <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#27272a] px-4 sm:px-5 py-3.5 bg-[#09090b]/40">
+                    <div className="flex items-center gap-2 text-xs text-zinc-400">
+                      <span className="font-semibold text-zinc-200">
+                        {filteredItems.length}{" "}
+                        {filteredItems.length === 1 ? "peça" : "peças"}
+                      </span>
+                      <span>•</span>
+                      <span>Ordenadas por menor preço líquido por loja</span>
+                    </div>
+                    <div className="flex items-center gap-4 text-xs sm:text-sm">
+                      <span className="text-zinc-400">
+                        Total Filtrado:{" "}
+                        <strong className="tabular-nums text-zinc-100">
+                          {formatBRL(
+                            filteredItems.reduce((acc, it) => {
+                              const low = getItemLowestNetPrice(it);
+                              return (
+                                acc +
+                                (low ??
+                                  (it.status === "COMPRADO"
+                                    ? it.purchasedPrice ?? 0
+                                    : 0))
+                              );
+                            }, 0)
+                          )}
+                        </strong>
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left border-collapse">
+                      <thead>
+                        <tr className="border-b border-[#27272a] bg-[#09090b]/60 text-[10px] font-semibold uppercase tracking-wider text-zinc-400">
+                          <th className="py-3 px-4">Peça / Produto</th>
+                          <th className="py-3 px-3">Categoria</th>
+                          <th className="py-3 px-3">Prioridade</th>
+                          <th className="py-3 px-3">Melhor Loja</th>
+                          <th className="py-3 px-3 text-right">
+                            Menor Líquido
+                          </th>
+                          <th className="py-3 px-3 text-center">Tendência</th>
+                          <th className="py-3 px-3">Status</th>
+                          <th className="py-3 px-4 text-right">Ações</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-[#27272a]/70 text-xs sm:text-sm">
+                        {filteredItems.map((item) => {
+                          const sorted = sortOffersByNetPrice(item.offers);
+                          const best = sorted[0] ?? null;
+                          const bestNet = best
+                            ? calcNetPrice(
+                                best.cashPrice,
+                                best.shippingCost,
+                                best.couponDiscount
+                              )
+                            : null;
+                          const sparkValues = best
+                            ? [
+                                ...[...best.priceHistory]
+                                  .reverse()
+                                  .map((h) => h.netPrice),
+                                bestNet!,
+                              ]
+                            : [];
+                          const isPurchased = item.status === "COMPRADO";
+
+                          return (
+                            <tr
+                              key={item.id}
+                              className="hover:bg-zinc-800/35 transition-colors"
+                            >
+                              <td className="py-3.5 px-4 max-w-[260px]">
+                                <p className="font-semibold text-zinc-100 truncate">
+                                  {item.name}
+                                </p>
+                                {item.notes && (
+                                  <p className="text-[11px] text-zinc-500 truncate mt-0.5">
+                                    {item.notes}
+                                  </p>
+                                )}
+                              </td>
+                              <td className="py-3.5 px-3 text-xs text-zinc-300 whitespace-nowrap">
+                                <span className="rounded-md border border-[#27272a] bg-[#09090b] px-2 py-0.5">
+                                  {item.category}
+                                </span>
+                              </td>
+                              <td className="py-3.5 px-3 whitespace-nowrap">
+                                <span
+                                  className={`rounded-md px-2 py-0.5 text-[11px] font-medium ${
+                                    item.priority === "ALTA"
+                                      ? "bg-rose-500/15 text-rose-300"
+                                      : item.priority === "MEDIA"
+                                      ? "bg-blue-500/15 text-blue-300"
+                                      : "bg-zinc-800 text-zinc-400"
+                                  }`}
+                                >
+                                  {item.priority === "ALTA"
+                                    ? "Alta"
+                                    : item.priority === "MEDIA"
+                                    ? "Média"
+                                    : "Baixa"}
+                                </span>
+                              </td>
+                              <td className="py-3.5 px-3 whitespace-nowrap">
+                                {best ? (
+                                  <a
+                                    href={best.url}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="inline-flex items-center gap-1 font-medium text-zinc-200 hover:text-[#3b82f6]"
+                                  >
+                                    <span>{best.storeName}</span>
+                                    <ExternalLink className="h-3 w-3 text-zinc-500" />
+                                  </a>
+                                ) : (
+                                  <span className="text-zinc-500">—</span>
+                                )}
+                              </td>
+                              <td className="py-3.5 px-3 text-right whitespace-nowrap font-bold tabular-nums text-[#10b981]">
+                                {bestNet !== null ? formatBRL(bestNet) : "—"}
+                              </td>
+                              <td className="py-3.5 px-3">
+                                <div className="flex justify-center">
+                                  {sparkValues.length >= 2 ? (
+                                    <PriceSparkline
+                                      values={sparkValues}
+                                      width={68}
+                                      height={20}
+                                    />
+                                  ) : (
+                                    <span className="text-xs text-zinc-600">
+                                      —
+                                    </span>
+                                  )}
+                                </div>
+                              </td>
+                              <td className="py-3.5 px-3 whitespace-nowrap">
+                                {isPurchased ? (
+                                  <span className="inline-flex items-center gap-1 rounded-md bg-emerald-500/15 px-2 py-0.5 text-[11px] font-semibold text-[#10b981] tabular-nums">
+                                    <CheckCircle2 className="h-3 w-3" />
+                                    {item.purchasedPrice !== null
+                                      ? formatBRL(item.purchasedPrice)
+                                      : "Comprado"}
+                                  </span>
+                                ) : (
+                                  <span className="rounded-md bg-blue-500/10 px-2 py-0.5 text-[11px] font-medium text-[#3b82f6]">
+                                    Pesquisando ({sorted.length})
+                                  </span>
+                                )}
+                              </td>
+                              <td className="py-3.5 px-4 text-right whitespace-nowrap">
+                                <div className="inline-flex items-center gap-1">
+                                  {sorted.length > 0 && (
+                                    <button
+                                      type="button"
+                                      onClick={() => handleOpenAllLinks(item)}
+                                      className="rounded-lg border border-[#27272a] bg-[#09090b] p-1.5 text-zinc-400 hover:text-[#3b82f6] transition-colors"
+                                      title="Abrir todos os links"
+                                    >
+                                      <ExternalLink className="h-3.5 w-3.5" />
+                                    </button>
+                                  )}
+                                  {isPurchased ? (
+                                    <button
+                                      type="button"
+                                      onClick={() => handleReopenItem(item)}
+                                      className="rounded-lg border border-[#27272a] bg-[#09090b] p-1.5 text-zinc-400 hover:text-zinc-200 transition-colors"
+                                      title="Reabrir Pesquisa"
+                                    >
+                                      <RotateCcw className="h-3.5 w-3.5" />
+                                    </button>
+                                  ) : (
+                                    <button
+                                      type="button"
+                                      onClick={() => setPurchaseModalItem(item)}
+                                      className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 p-1.5 text-[#10b981] hover:bg-emerald-500/20 transition-colors"
+                                      title="Marcar como Comprado"
+                                    >
+                                      <ShoppingBag className="h-3.5 w-3.5" />
+                                    </button>
+                                  )}
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setOfferModalState({
+                                        open: true,
+                                        item,
+                                        editing: null,
+                                      })
+                                    }
+                                    className="rounded-lg border border-[#27272a] bg-[#09090b] p-1.5 text-zinc-400 hover:text-zinc-100 transition-colors"
+                                    title="Adicionar Oferta"
+                                  >
+                                    <Plus className="h-3.5 w-3.5" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setItemModalState({
+                                        open: true,
+                                        editing: item,
+                                      })
+                                    }
+                                    className="rounded-lg border border-[#27272a] bg-[#09090b] p-1.5 text-zinc-400 hover:text-zinc-100 transition-colors"
+                                    title="Editar Item"
+                                  >
+                                    <Edit3 className="h-3.5 w-3.5" />
+                                  </button>
+                                </div>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                </motion.div>
               )}
             </section>
           </>
         )}
       </main>
 
-      {/* Modals */}
-      {listModalState.open && (
-        <ListModal
-          initialList={listModalState.editing}
-          onClose={() => setListModalState({ open: false, editing: null })}
-          onSubmit={handleSaveList}
-        />
-      )}
+      {/* Modals with AnimatePresence */}
+      <AnimatePresence>
+        {listModalState.open && (
+          <ListModal
+            initialList={listModalState.editing}
+            onClose={() => setListModalState({ open: false, editing: null })}
+            onSubmit={handleSaveList}
+          />
+        )}
 
-      {itemModalState.open && (
-        <ItemModal
-          initialItem={itemModalState.editing}
-          onClose={() => setItemModalState({ open: false, editing: null })}
-          onSubmit={handleSaveItem}
-        />
-      )}
+        {itemModalState.open && (
+          <ItemModal
+            initialItem={itemModalState.editing}
+            onClose={() => setItemModalState({ open: false, editing: null })}
+            onSubmit={handleSaveItem}
+          />
+        )}
 
-      {offerModalState.open && offerModalState.item && (
-        <OfferModal
-          itemName={offerModalState.item.name}
-          initialOffer={offerModalState.editing}
-          onClose={() =>
-            setOfferModalState({ open: false, item: null, editing: null })
-          }
-          onSubmit={handleSaveOffer}
-        />
-      )}
+        {offerModalState.open && offerModalState.item && (
+          <OfferModal
+            itemName={offerModalState.item.name}
+            initialOffer={offerModalState.editing}
+            onClose={() =>
+              setOfferModalState({ open: false, item: null, editing: null })
+            }
+            onSubmit={handleSaveOffer}
+          />
+        )}
 
-      {purchaseModalItem && (
-        <PurchaseModal
-          item={purchaseModalItem}
-          onClose={() => setPurchaseModalItem(null)}
-          onConfirm={handleConfirmPurchase}
-        />
-      )}
+        {purchaseModalItem && (
+          <PurchaseModal
+            item={purchaseModalItem}
+            onClose={() => setPurchaseModalItem(null)}
+            onConfirm={handleConfirmPurchase}
+          />
+        )}
 
-      {deleteTarget && (
-        <ConfirmDeleteModal
-          title={deleteTarget.title}
-          description={deleteTarget.description}
-          onClose={() => setDeleteTarget(null)}
-          onConfirm={handleConfirmDelete}
-        />
-      )}
+        {deleteTarget && (
+          <ConfirmDeleteModal
+            title={deleteTarget.title}
+            description={deleteTarget.description}
+            onClose={() => setDeleteTarget(null)}
+            onConfirm={handleConfirmDelete}
+          />
+        )}
+      </AnimatePresence>
 
-      {/* Toast Notification */}
-      {toast && (
-        <div className="fixed bottom-4 right-4 z-50 max-w-sm rounded-xl border border-[#27272a] bg-[#18181b] px-4 py-3 shadow-2xl">
-          <p
-            className={`text-xs sm:text-sm font-medium ${
-              toast.tone === "error"
-                ? "text-red-400"
-                : toast.tone === "success"
-                ? "text-[#10b981]"
-                : "text-blue-300"
-            }`}
+      {/* Animated Toast Notification */}
+      <AnimatePresence>
+        {toast && (
+          <motion.div
+            key={toast.id}
+            initial={{ opacity: 0, y: 16, scale: 0.96 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={{ opacity: 0, y: 10, scale: 0.96 }}
+            transition={{ duration: 0.2 }}
+            className="fixed bottom-4 right-4 z-50 max-w-sm rounded-xl border border-[#27272a] bg-[#18181b]/95 backdrop-blur-md px-4 py-3 shadow-2xl"
           >
-            {toast.message}
-          </p>
-        </div>
-      )}
+            <p
+              className={`text-xs sm:text-sm font-medium ${
+                toast.tone === "error"
+                  ? "text-red-400"
+                  : toast.tone === "success"
+                  ? "text-[#10b981]"
+                  : "text-blue-300"
+              }`}
+            >
+              {toast.message}
+            </p>
+          </motion.div>
+        )}
+      </AnimatePresence>
     </div>
   );
 }

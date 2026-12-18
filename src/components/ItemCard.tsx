@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { AnimatePresence, motion } from "framer-motion";
 import {
   CheckCircle2,
   ChevronDown,
@@ -9,6 +10,7 @@ import {
   ExternalLink,
   History,
   Layers,
+  PiggyBank,
   Plus,
   RotateCcw,
   ShoppingBag,
@@ -26,9 +28,11 @@ import {
   type ItemDTO,
   type OfferDTO,
 } from "@/lib/types";
+import { PriceSparkline } from "./VisualWidgets";
 
 interface ItemCardProps {
   item: ItemDTO;
+  index?: number;
   onEditItem: (item: ItemDTO) => void;
   onDeleteItem: (item: ItemDTO) => void;
   onAddOffer: (item: ItemDTO) => void;
@@ -68,6 +72,7 @@ function formatPercentDelta(current: number, previous: number): string {
 
 export function ItemCard({
   item,
+  index = 0,
   onEditItem,
   onDeleteItem,
   onAddOffer,
@@ -83,6 +88,9 @@ export function ItemCard({
 
   const sortedOffers = sortOffersByNetPrice(item.offers);
   const bestOffer = sortedOffers[0] ?? null;
+  const worstOffer =
+    sortedOffers.length > 1 ? sortedOffers[sortedOffers.length - 1] : null;
+
   const bestNetPrice = bestOffer
     ? calcNetPrice(
         bestOffer.cashPrice,
@@ -90,6 +98,21 @@ export function ItemCard({
         bestOffer.couponDiscount
       )
     : null;
+
+  const worstNetPrice = worstOffer
+    ? calcNetPrice(
+        worstOffer.cashPrice,
+        worstOffer.shippingCost,
+        worstOffer.couponDiscount
+      )
+    : null;
+
+  const savingsAmount =
+    bestNetPrice !== null &&
+    worstNetPrice !== null &&
+    worstNetPrice - bestNetPrice > 0.01
+      ? worstNetPrice - bestNetPrice
+      : 0;
 
   const isPurchased = item.status === "COMPRADO";
   const priorityStyle = PRIORITY_STYLES[item.priority];
@@ -99,13 +122,33 @@ export function ItemCard({
   }
 
   return (
-    <article
-      className={`rounded-2xl border transition-colors bg-[#18181b] ${
+    <motion.article
+      layout
+      initial={{ opacity: 0, y: 12 }}
+      animate={{ opacity: 1, y: 0 }}
+      exit={{ opacity: 0, scale: 0.98 }}
+      transition={{
+        duration: 0.28,
+        delay: Math.min(index * 0.04, 0.24),
+        ease: [0.16, 1, 0.3, 1],
+      }}
+      className={`group relative overflow-hidden rounded-2xl border transition-all duration-200 bg-[#18181b]/95 shadow-lg shadow-black/20 ${
         isPurchased
-          ? "border-emerald-500/30"
-          : "border-[#27272a] hover:border-zinc-700"
+          ? "border-emerald-500/35"
+          : "border-[#27272a] hover:border-zinc-600/80"
       }`}
     >
+      {/* Colored top accent strip */}
+      <div
+        className={`h-[3px] w-full ${
+          isPurchased
+            ? "bg-gradient-to-r from-[#10b981] via-emerald-400 to-teal-500"
+            : item.priority === "ALTA"
+            ? "bg-gradient-to-r from-[#3b82f6] via-blue-400 to-indigo-500"
+            : "bg-gradient-to-r from-zinc-700 via-zinc-600 to-zinc-700"
+        }`}
+      />
+
       {/* Item Header */}
       <div className="p-4 sm:p-5 border-b border-[#27272a]">
         <div className="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
@@ -133,6 +176,13 @@ export function ItemCard({
               ) : (
                 <span className="inline-flex items-center rounded-lg border border-blue-500/30 bg-blue-500/10 px-2.5 py-0.5 text-xs font-medium text-[#3b82f6]">
                   Pesquisando
+                </span>
+              )}
+
+              {savingsAmount > 0 && (
+                <span className="inline-flex items-center gap-1 rounded-lg border border-emerald-500/25 bg-emerald-500/10 px-2.5 py-0.5 text-xs font-medium tabular-nums text-emerald-300">
+                  <PiggyBank className="h-3 w-3 text-[#10b981]" />
+                  Economia de {formatBRL(savingsAmount)}
                 </span>
               )}
             </div>
@@ -195,7 +245,7 @@ export function ItemCard({
             <button
               type="button"
               onClick={() => onAddOffer(item)}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-[#3b82f6] px-3 py-2 text-xs font-medium text-white hover:bg-blue-500 transition-colors"
+              className="inline-flex items-center gap-1.5 rounded-xl bg-[#3b82f6] px-3 py-2 text-xs font-medium text-white hover:bg-blue-500 shadow-sm shadow-blue-500/20 transition-all active:scale-[0.98]"
             >
               <Plus className="h-3.5 w-3.5" />
               Oferta
@@ -248,8 +298,8 @@ export function ItemCard({
           </div>
         ) : (
           <div className="space-y-2.5">
-            {sortedOffers.map((offer, index) => {
-              const isBest = index === 0;
+            {sortedOffers.map((offer, idx) => {
+              const isBest = idx === 0;
               const currentNet = calcNetPrice(
                 offer.cashPrice,
                 offer.shippingCost,
@@ -258,7 +308,6 @@ export function ItemCard({
               const isHistoryOpen = Boolean(expandedHistoryIds[offer.id]);
               const historyCount = offer.priceHistory.length;
 
-              // Latest recorded historical price (most recent prior price)
               const latestHistorical = offer.priceHistory[0] ?? null;
               const latestDelta = latestHistorical
                 ? currentNet - latestHistorical.netPrice
@@ -267,13 +316,21 @@ export function ItemCard({
                 ? formatPercentDelta(currentNet, latestHistorical.netPrice)
                 : null;
 
+              // Chronological array for sparkline: oldest -> newest -> current
+              const sparklineValues = [
+                ...[...offer.priceHistory]
+                  .reverse()
+                  .map((h) => h.netPrice),
+                currentNet,
+              ];
+
               return (
                 <div
                   key={offer.id}
                   className={`rounded-xl border transition-all ${
                     isBest
                       ? "border-emerald-500/45 bg-emerald-500/[0.06] shadow-[0_0_0_1px_rgba(16,185,129,0.12)]"
-                      : "border-[#27272a] bg-[#09090b]/80"
+                      : "border-[#27272a] bg-[#09090b]/80 hover:border-zinc-700"
                   }`}
                 >
                   <div className="p-3.5 sm:p-4 flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
@@ -291,7 +348,7 @@ export function ItemCard({
                         </a>
 
                         {isBest && (
-                          <span className="inline-flex items-center gap-1 rounded-md bg-[#10b981] px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide text-zinc-950">
+                          <span className="inline-flex items-center gap-1 rounded-md bg-[#10b981] px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide text-zinc-950 shadow-sm shadow-emerald-500/30">
                             <Sparkles className="h-3 w-3" />
                             MELHOR PREÇO
                           </span>
@@ -340,8 +397,21 @@ export function ItemCard({
                       </div>
                     </div>
 
-                    {/* Net Price & Offer Controls */}
-                    <div className="flex flex-wrap items-center justify-between md:justify-end gap-3 pt-2 md:pt-0 border-t border-[#27272a]/70 md:border-t-0">
+                    {/* Sparkline + Net Price + Offer Controls */}
+                    <div className="flex flex-wrap items-center justify-between md:justify-end gap-3.5 pt-2 md:pt-0 border-t border-[#27272a]/70 md:border-t-0">
+                      {sparklineValues.length >= 2 && (
+                        <div
+                          className="hidden sm:flex items-center rounded-lg border border-[#27272a]/80 bg-[#18181b]/70 px-2 py-1"
+                          title="Tendência de preço líquido"
+                        >
+                          <PriceSparkline
+                            values={sparklineValues}
+                            width={72}
+                            height={22}
+                          />
+                        </div>
+                      )}
+
                       <div className="text-left md:text-right">
                         <p className="text-[11px] uppercase tracking-wider text-zinc-500">
                           Preço líquido
@@ -397,123 +467,141 @@ export function ItemCard({
                     </div>
                   </div>
 
-                  {/* Expandable Price History Accordion */}
-                  {isHistoryOpen && (
-                    <div className="border-t border-[#27272a] bg-[#09090b]/90 px-4 py-3.5 rounded-b-xl">
-                      <div className="flex items-center justify-between mb-2.5">
-                        <span className="text-xs font-semibold text-zinc-300 flex items-center gap-1.5">
-                          <History className="h-3.5 w-3.5 text-[#3b82f6]" />
-                          Linha do Tempo de Preços — {offer.storeName}
-                        </span>
-                        <span className="text-[11px] text-zinc-500">
-                          Atualizado em {formatShortDate(offer.updatedAt)}
-                        </span>
-                      </div>
+                  {/* Animated Expandable Price History Accordion */}
+                  <AnimatePresence initial={false}>
+                    {isHistoryOpen && (
+                      <motion.div
+                        initial={{ height: 0, opacity: 0 }}
+                        animate={{ height: "auto", opacity: 1 }}
+                        exit={{ height: 0, opacity: 0 }}
+                        transition={{ duration: 0.24, ease: [0.16, 1, 0.3, 1] }}
+                        className="overflow-hidden"
+                      >
+                        <div className="border-t border-[#27272a] bg-[#09090b]/90 px-4 py-3.5 rounded-b-xl space-y-3">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="text-xs font-semibold text-zinc-300 flex items-center gap-1.5">
+                              <History className="h-3.5 w-3.5 text-[#3b82f6]" />
+                              Linha do Tempo de Preços — {offer.storeName}
+                            </span>
+                            <div className="flex items-center gap-3">
+                              {sparklineValues.length >= 2 && (
+                                <PriceSparkline
+                                  values={sparklineValues}
+                                  width={120}
+                                  height={28}
+                                  showDots
+                                />
+                              )}
+                              <span className="text-[11px] text-zinc-500">
+                                Atualizado em {formatShortDate(offer.updatedAt)}
+                              </span>
+                            </div>
+                          </div>
 
-                      {historyCount === 0 ? (
-                        <p className="text-xs text-zinc-500 py-1">
-                          Ainda não há alterações registradas. Ao editar preço à
-                          vista, frete ou cupom desta oferta, o valor anterior
-                          será salvo aqui automaticamente.
-                        </p>
-                      ) : (
-                        <div className="space-y-2">
-                          {/* Current point */}
-                          {(() => {
-                            // Timeline: current + sorted history (newest -> oldest)
-                            const points = [
-                              {
-                                id: "current",
-                                netPrice: currentNet,
-                                recordedAt: offer.updatedAt,
-                                isCurrent: true,
-                              },
-                              ...offer.priceHistory.map((h) => ({
-                                ...h,
-                                isCurrent: false,
-                              })),
-                            ];
+                          {historyCount === 0 ? (
+                            <p className="text-xs text-zinc-500 py-1">
+                              Ainda não há alterações registradas. Ao editar
+                              preço à vista, frete ou cupom desta oferta, o
+                              valor anterior será salvo aqui automaticamente.
+                            </p>
+                          ) : (
+                            <div className="space-y-2">
+                              {(() => {
+                                const points = [
+                                  {
+                                    id: "current",
+                                    netPrice: currentNet,
+                                    recordedAt: offer.updatedAt,
+                                    isCurrent: true,
+                                  },
+                                  ...offer.priceHistory.map((h) => ({
+                                    ...h,
+                                    isCurrent: false,
+                                  })),
+                                ];
 
-                            return points.map((pt, pIdx) => {
-                              const olderPoint = points[pIdx + 1] ?? null;
-                              const diff = olderPoint
-                                ? pt.netPrice - olderPoint.netPrice
-                                : 0;
-                              const pctStr = olderPoint
-                                ? formatPercentDelta(
-                                    pt.netPrice,
-                                    olderPoint.netPrice
-                                  )
-                                : null;
+                                return points.map((pt, pIdx) => {
+                                  const olderPoint = points[pIdx + 1] ?? null;
+                                  const diff = olderPoint
+                                    ? pt.netPrice - olderPoint.netPrice
+                                    : 0;
+                                  const pctStr = olderPoint
+                                    ? formatPercentDelta(
+                                        pt.netPrice,
+                                        olderPoint.netPrice
+                                      )
+                                    : null;
 
-                              return (
-                                <div
-                                  key={pt.id}
-                                  className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#27272a]/80 bg-[#18181b]/70 px-3 py-2 text-xs"
-                                >
-                                  <div className="flex items-center gap-2.5">
-                                    <span
-                                      className={`h-2 w-2 rounded-full ${
-                                        pt.isCurrent
-                                          ? "bg-[#3b82f6]"
-                                          : "bg-zinc-600"
-                                      }`}
-                                    />
-                                    <span className="text-zinc-400 tabular-nums">
-                                      {pt.isCurrent
-                                        ? "Preço Atual"
-                                        : formatShortDate(pt.recordedAt)}
-                                    </span>
-                                    {pt.isCurrent && (
-                                      <span className="text-[10px] text-zinc-500">
-                                        ({formatShortDate(pt.recordedAt)})
-                                      </span>
-                                    )}
-                                  </div>
-
-                                  <div className="flex items-center gap-2.5 tabular-nums">
-                                    {pctStr && olderPoint && (
-                                      <span
-                                        className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium ${
-                                          diff < -0.01
-                                            ? "bg-emerald-500/15 text-[#10b981]"
-                                            : diff > 0.01
-                                            ? "bg-red-500/15 text-red-400"
-                                            : "bg-zinc-800 text-zinc-400"
-                                        }`}
-                                      >
-                                        {diff < -0.01 ? (
-                                          <TrendingDown className="h-3 w-3" />
-                                        ) : diff > 0.01 ? (
-                                          <TrendingUp className="h-3 w-3" />
-                                        ) : null}
-                                        {pctStr}
-                                      </span>
-                                    )}
-                                    <span
-                                      className={`font-semibold ${
-                                        pt.isCurrent
-                                          ? "text-zinc-100"
-                                          : "text-zinc-300"
-                                      }`}
+                                  return (
+                                    <div
+                                      key={pt.id}
+                                      className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#27272a]/80 bg-[#18181b]/70 px-3 py-2 text-xs"
                                     >
-                                      {formatBRL(pt.netPrice)}
-                                    </span>
-                                  </div>
-                                </div>
-                              );
-                            });
-                          })()}
+                                      <div className="flex items-center gap-2.5">
+                                        <span
+                                          className={`h-2 w-2 rounded-full ${
+                                            pt.isCurrent
+                                              ? "bg-[#3b82f6]"
+                                              : "bg-zinc-600"
+                                          }`}
+                                        />
+                                        <span className="text-zinc-400 tabular-nums">
+                                          {pt.isCurrent
+                                            ? "Preço Atual"
+                                            : formatShortDate(pt.recordedAt)}
+                                        </span>
+                                        {pt.isCurrent && (
+                                          <span className="text-[10px] text-zinc-500">
+                                            ({formatShortDate(pt.recordedAt)})
+                                          </span>
+                                        )}
+                                      </div>
+
+                                      <div className="flex items-center gap-2.5 tabular-nums">
+                                        {pctStr && olderPoint && (
+                                          <span
+                                            className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium ${
+                                              diff < -0.01
+                                                ? "bg-emerald-500/15 text-[#10b981]"
+                                                : diff > 0.01
+                                                ? "bg-red-500/15 text-red-400"
+                                                : "bg-zinc-800 text-zinc-400"
+                                            }`}
+                                          >
+                                            {diff < -0.01 ? (
+                                              <TrendingDown className="h-3 w-3" />
+                                            ) : diff > 0.01 ? (
+                                              <TrendingUp className="h-3 w-3" />
+                                            ) : null}
+                                            {pctStr}
+                                          </span>
+                                        )}
+                                        <span
+                                          className={`font-semibold ${
+                                            pt.isCurrent
+                                              ? "text-zinc-100"
+                                              : "text-zinc-300"
+                                          }`}
+                                        >
+                                          {formatBRL(pt.netPrice)}
+                                        </span>
+                                      </div>
+                                    </div>
+                                  );
+                                });
+                              })()}
+                            </div>
+                          )}
                         </div>
-                      )}
-                    </div>
-                  )}
+                      </motion.div>
+                    )}
+                  </AnimatePresence>
                 </div>
               );
             })}
           </div>
         )}
       </div>
-    </article>
+    </motion.article>
   );
 }
